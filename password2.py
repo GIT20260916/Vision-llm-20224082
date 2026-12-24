@@ -1,0 +1,193 @@
+import time
+import cv2
+import numpy as np
+import mediapipe as mp
+from mediapipe.tasks import python
+from mediapipe.tasks.python import vision
+
+# --- 비밀번호 / 게임 설정 ---
+MODEL_PATH = "src/models/hand_landmarker.task"  # 본인 .task 경로로 수정
+CODE = ["3", "1", "5"]      # 정답 비밀번호 (1~5)
+TIME_LIMIT = 15.0           # 제한시간 (초)
+HOLD_SEC = 0.6              # 입력 확정용 유지 시간 (초)
+UNDO_COOLDOWN = 1.0         # 주먹 1칸 취소 쿨다운 (초)
+
+
+# 중간 점 기준으로 각도 계산하는 함수
+def calculate_angle(p1, p2, p3):
+    vector1 = np.array([p1.x - p2.x, p1.y - p2.y, p1.z - p2.z])
+    vector2 = np.array([p3.x - p2.x, p3.y - p2.y, p3.z - p2.z])
+
+    magnitude1 = np.linalg.norm(vector1)
+    magnitude2 = np.linalg.norm(vector2)
+
+    if magnitude1 == 0 or magnitude2 == 0:
+        return 0.0
+
+    cosine = np.dot(vector1, vector2) / (magnitude1 * magnitude2)
+    cosine = np.clip(cosine, -1.0, 1.0)
+    return np.degrees(np.arccos(cosine))
+
+
+base_option = python.BaseOptions(model_asset_path=MODEL_PATH)
+options = vision.HandLandmarkerOptions(
+    base_options=base_option,
+    num_hands=1,
+    min_hand_detection_confidence=0.7,
+    min_tracking_confidence=0.6,
+)
+hand_detector = vision.HandLandmarker.create_from_options(options)
+
+angle_threshold = 160
+finger_angle_points = (
+    (1, 2, 3),    # 엄지
+    (5, 6, 7),    # 검지
+    (9, 10, 11),  # 중지
+    (13, 14, 15), # 약지
+    (17, 18, 19), # 소지
+)
+
+pipeline = (
+    "nvarguscamerasrc sensor-id=0 ! "
+    "video/x-raw(memory:NVMM), width=1280, height=720, framerate=30/1 ! "
+    "nvvidconv ! "
+    "video/x-raw, format=BGRx ! "
+    "videoconvert ! "
+    "video/x-raw, format=BGR ! "
+    "queue leaky=downstream max-size-buffers=1 ! "
+    "appsink drop=true max-size-buffers=1 sync=false"
+)
+cap = cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER)
+
+# --- 상태 변수 ---
+entered = []
+status = "RUNNING"      # RUNNING / UNLOCK / FAILED
+start_t = time.time()
+raw_state = None
+raw_start_t = 0.0
+last_confirmed = None
+last_undo_t = 0.0
+feedback_text = ""
+feedback_until = 0.0
+
+
+def reset_game():
+    global entered, status, start_t, raw_state, raw_start_t
+    global last_confirmed, last_undo_t, feedback_text, feedback_until
+    entered = []
+    status = "RUNNING"
+    start_t = time.time()
+    raw_state = None
+    raw_start_t = 0.0
+    last_confirmed = None
+    last_undo_t = 0.0
+    feedback_text = ""
+    feedback_until = 0.0
+
+
+def on_confirmed_gesture(g, now):
+    global entered, status, last_confirmed, last_undo_t, feedback_text, feedback_until
+    if status != "RUNNING":
+        return
+
+    # 주먹: 마지막 1칸 취소
+    if g == "FIST":
+        if now - last_undo_t >= UNDO_COOLDOWN and entered:
+            entered.pop()
+            last_confirmed = None
+            last_undo_t = now
+            feedback_text = "UNDO!"
+            feedback_until = now + 0.6
+        return
+
+    # 1~5만 비밀번호 입력
+    if g not in {"1", "2", "3", "4", "5"}:
+        return
+    if g == last_confirmed:
+        return
+
+    last_confirmed = g
+    entered.append(g)
+    feedback_text = f"INPUT: {g}"
+    feedback_until = now + 0.5
+
+    # 3개 다 모였을 때만 최종 판정
+    if len(entered) == len(CODE):
+        status = "UNLOCK" if entered == CODE else "FAILED"
+
+
+while True:
+    ret, frame = cap.read()
+    if not ret:
+        break
+
+    now = time.time()
+    remaining = max(0.0, TIME_LIMIT - (now - start_t))
+    if status == "RUNNING" and remaining <= 0.0:
+        status = "FAILED"
+
+    h, w = frame.shape[:2]
+    frame = cv2.flip(frame, 1)
+
+    detected = "NONE"
+    if status == "RUNNING":
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+        result = hand_detector.detect(mp_image)
+
+        if result.hand_landmarks:
+            hand = result.hand_landmarks[0]
+            total_finger_count = 0
+            for p1_idx, p2_idx, p3_idx in finger_angle_points:
+                angle = calculate_angle(hand[p1_idx], hand[p2_idx], hand[p3_idx])
+                if angle >= angle_threshold:
+                    total_finger_count += 1
+            detected = "FIST" if total_finger_count == 0 else str(total_finger_count)
+
+        # 홀드 판별
+        if detected == "NONE":
+            raw_state = None
+            last_confirmed = None  # 손 내렸다 다시 들면 같은 숫자도 입력 가능
+        elif detected != raw_state:
+            raw_state = detected
+            raw_start_t = now
+        elif now - raw_start_t >= HOLD_SEC:
+            on_confirmed_gesture(raw_state, now)
+
+    # --- 화면 출력 ---
+    if status == "FAILED":
+        display = np.zeros((h, w, 3), dtype=np.uint8)
+        cv2.putText(display, "CAMERA OFF / LOCKED", (w // 2 - 260, h // 2 - 10),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.3, (0, 0, 255), 3)
+        cv2.putText(display, "Press 'r' to retry  |  'q' to quit", (w // 2 - 230, h // 2 + 45),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.85, (200, 200, 200), 2)
+    else:
+        display = frame
+        cv2.rectangle(display, (0, 0), (w, 65), (30, 30, 30), -1)
+        t_color = (0, 255, 0) if remaining > 5 else (0, 100, 255)
+        cv2.putText(display, f"TIME: {remaining:4.1f}s", (20, 44),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, t_color, 2)
+        cv2.putText(display, f"HAND: {detected}", (w - 240, 44),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
+
+        slots = [entered[i] if i < len(entered) else "_" for i in range(len(CODE))]
+        cv2.putText(display, f"CODE: [ {'  '.join(slots)} ]", (w // 2 - 170, h - 40),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.2, (255, 255, 255), 3)
+
+        if status == "UNLOCK":
+            cv2.rectangle(display, (w // 2 - 220, h // 2 - 65), (w // 2 + 220, h // 2 + 65), (0, 160, 0), -1)
+            cv2.putText(display, "UNLOCK", (w // 2 - 135, h // 2 + 22),
+                        cv2.FONT_HERSHEY_SIMPLEX, 2.0, (255, 255, 255), 4)
+        elif now < feedback_until:
+            cv2.putText(display, feedback_text, (25, 110),
+                        cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 255), 2)
+
+    cv2.imshow("Finger Lock", display)
+    key = cv2.waitKey(1) & 0xFF
+    if key == ord("q"):
+        break
+    elif key == ord("r"):
+        reset_game()
+
+cap.release()
+cv2.destroyAllWindows()
