@@ -7,7 +7,7 @@ from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
 
 # --- 설정 ---
-MODEL_PATH = "src/models/hand_landmarker.task"  # 터미널에서 찾은 .task 경로로 수정
+MODEL_PATH = "/home/user/vision-llm/src/models/MediaPipe/hand_landmarker.task"   # 터미널에서 찾은 .task 경로로 수정
 CODE = ["3", "1", "5"]      # 정답 비밀번호 (1~5)
 TIME_LIMIT = 15.0           # 제한시간 (초)
 HOLD_SEC = 0.6              # 숫자 입력 확정용 유지 시간 (초)
