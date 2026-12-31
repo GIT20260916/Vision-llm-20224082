@@ -1,2 +1,2 @@
-df -h ~
-curl -fsSL https://ollama.com/install.sh | sh
+python3 drowsy_copilot.py --check
+python3 drowsy_copilot.py --demo-fast --keep-alive 0
