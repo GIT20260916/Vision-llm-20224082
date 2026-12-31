@@ -1,4 +1,2 @@
-mkdir -p ~/vision-llm/src/models/MediaPipe
-curl -L -o ~/vision-llm/src/models/MediaPipe/face_landmarker.task \
-  "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"
-ls -lh ~/vision-llm/src/models/MediaPipe/face_landmarker.task
+df -h ~
+curl -fsSL https://ollama.com/install.sh | sh
