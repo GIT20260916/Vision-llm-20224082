@@ -1,2 +1,4 @@
-python3 drowsy_copilot.py --check
-python3 drowsy_copilot.py --demo-fast --keep-alive 0
+cd ~/vision-llm
+source .venv/bin/activate
+
+python3 drowsy_copilot.py --demo-fast --yolo-every 10 --yolo-imgsz 256 --keep-alive 0
